@@ -84,14 +84,15 @@ def test_known_students_read_this_entrys_student_devices(monkeypatch):
     assert known_students(object(), "entry-b") == {}
 
 
-def test_known_student_format_matches_sensor_devices():
+def test_known_student_format_matches_sensor_devices(device_info_fields):
     stub = SimpleNamespace(data=None, last_update_success=True,
                            async_add_listener=lambda *a, **k: (lambda: None))
     entity = sensor_mod.HomeworkSensor(stub, "entry-a", Student(student_id="A", name="Dana"),
                                        sensor_mod.HOMEWORK_SENSORS[0])
-    (domain, identifier), = entity._attr_device_info["identifiers"]
+    info = device_info_fields(entity)
+    (domain, identifier), = info["identifiers"]
     assert (domain, identifier) == ("smartschool", students_mod.device_identifier("entry-a", "A"))
-    assert entity._attr_device_info["name"] == students_mod.DEVICE_NAME_PREFIX + "Dana"
+    assert info["name"] == students_mod.DEVICE_NAME_PREFIX + "Dana"
 
 
 # ---------------------------------------------------------------- coordinator re-keying
@@ -216,7 +217,9 @@ def test_update_path_rekeys_before_publishing(monkeypatch, make_store):
     assert seen == [{"A": result.homework["A"]}], "events already see stable keys"
 
 
-def test_entities_created_after_a_restart_past_rotation_keep_their_ids(monkeypatch):
+def test_entities_created_after_a_restart_past_rotation_keep_their_ids(
+    monkeypatch, device_info_fields
+):
     """HA restarts after the id changed: entities are rebuilt from the new id."""
     c = rekeying_coordinator(monkeypatch, registered={"A": "dana"})
     c.last_update_success = True
@@ -237,9 +240,10 @@ def test_entities_created_after_a_restart_past_rotation_keep_their_ids(monkeypat
     assert {e._attr_unique_id for e in homework_entities} == {
         f"entry-a_student_A_{d.key}" for d in sensor_mod.HOMEWORK_SENSORS
     }
-    assert {e._attr_device_info["identifiers"].pop()[1] for e in homework_entities} == {
-        "entry-a_student_A"
-    }
+    assert all(
+        device_info_fields(e)["identifiers"] == {("smartschool", "entry-a_student_A")}
+        for e in homework_entities
+    )
     count = next(e for e in homework_entities if e.entity_description.key == "count_week")
     assert count.native_value == 1
 

@@ -103,6 +103,7 @@ class TodoState:
                 if (
                     isinstance(identity, str)
                     and isinstance(entry, dict)
+                    and isinstance(entry.get("status"), str)
                     and entry.get("status") in valid
                     and isinstance(entry.get("seen"), str)
                 ):

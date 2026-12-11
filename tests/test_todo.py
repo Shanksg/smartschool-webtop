@@ -10,8 +10,11 @@ import pytest
 
 pytest.importorskip("homeassistant")
 
+from homeassistant import bootstrap, loader  # noqa: E402
 from homeassistant.components import todo as ha_todo  # noqa: E402
 from homeassistant.components.todo import TodoItemStatus, TodoListEntityFeature  # noqa: E402
+from homeassistant.config_entries import ConfigEntries  # noqa: E402
+from homeassistant.core import HomeAssistant  # noqa: E402
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError  # noqa: E402
 
 from custom_components.smartschool import todo as todo_mod  # noqa: E402
@@ -59,10 +62,39 @@ def by_uid(entity):
     return {item.uid: item for item in entity.todo_items}
 
 
-def service(entity, **data):
-    """Run Home Assistant's real todo.update_item handler against the entity."""
-    call = SimpleNamespace(data=data)
-    asyncio.run(ha_todo._async_update_todo_item(entity, call))
+@pytest.fixture
+def service(tmp_path):
+    """Register and call the public todo.update_item service without an HTTP server."""
+    async def setup():
+        hass = HomeAssistant(str(tmp_path))
+        loader.async_setup(hass)
+        hass.config_entries = ConfigEntries(hass, {})
+        assert await bootstrap.async_load_base_functionality(hass)
+        assert await ha_todo.async_setup(hass, {})
+        return hass
+
+    with asyncio.Runner() as runner:
+        hass = runner.run(setup())
+        component = hass.data[ha_todo.DATA_COMPONENT]
+
+        async def update(entity, data):
+            if entity.entity_id is None:
+                # This fixture adds the entity without a config entry.
+                entity._attr_device_info = None
+                await component.async_add_entities([entity])
+                assert component.get_entity(entity.entity_id) is entity
+                entity.async_write_ha_state.reset_mock()
+            await hass.services.async_call(
+                "todo", "update_item", data, target={"entity_id": entity.entity_id}, blocking=True
+            )
+
+        def call(entity, **data):
+            runner.run(update(entity, data))
+
+        try:
+            yield call
+        finally:
+            runner.run(hass.async_stop(force=True))
 
 
 # ---------------------------------------------------------------- items
@@ -93,7 +125,7 @@ def test_only_ticking_off_is_supported(make_store):
 
 
 # ---------------------------------------------------------------- ticking off (real service handler)
-def test_tick_off_is_saved_immediately_and_survives_a_restart(make_store):
+def test_tick_off_is_saved_immediately_and_survives_a_restart(make_store, service):
     store = make_store()
     entity = todo_list([DUE], store)
     service(entity, item=DUE.identity(), status="completed")
@@ -105,13 +137,13 @@ def test_tick_off_is_saved_immediately_and_survives_a_restart(make_store):
     assert by_uid(restarted)[DUE.identity()].status == TodoItemStatus.COMPLETED
 
 
-def test_untick_a_past_item_is_kept(make_store):
+def test_untick_a_past_item_is_kept(make_store, service):
     store = make_store()
     service(todo_list([PAST], store), item=PAST.identity(), status="needs_action")
     assert by_uid(todo_list([PAST], store))[PAST.identity()].status == TodoItemStatus.NEEDS_ACTION
 
 
-def test_back_to_the_default_removes_the_override(make_store):
+def test_back_to_the_default_removes_the_override(make_store, service):
     store = make_store()
     entity = todo_list([DUE], store)
     service(entity, item=DUE.identity(), status="completed")
@@ -119,7 +151,7 @@ def test_back_to_the_default_removes_the_override(make_store):
     assert store.data["overrides"] == {}
 
 
-def test_rename_is_refused_and_nothing_saved(make_store):
+def test_rename_is_refused_and_nothing_saved(make_store, service):
     store = make_store()
     entity = todo_list([DUE], store)
     with pytest.raises(ServiceValidationError):
@@ -128,7 +160,7 @@ def test_rename_is_refused_and_nothing_saved(make_store):
     assert by_uid(entity)[DUE.identity()].summary == "English"
 
 
-def test_due_date_and_description_edits_are_refused_by_home_assistant(make_store):
+def test_due_date_and_description_edits_are_refused_by_home_assistant(make_store, service):
     entity = todo_list([DUE], make_store())
     with pytest.raises(ServiceValidationError):
         service(entity, item=DUE.identity(), due_date=date(2026, 12, 1))
@@ -136,7 +168,7 @@ def test_due_date_and_description_edits_are_refused_by_home_assistant(make_store
         service(entity, item=DUE.identity(), description="edited")
 
 
-def test_unknown_item_is_refused(make_store):
+def test_unknown_item_is_refused(make_store, service):
     with pytest.raises(ServiceValidationError):
         service(todo_list([DUE], make_store()), item="no-such-item", status="completed")
 
@@ -151,7 +183,7 @@ def test_item_that_left_upstream_cannot_be_ticked(make_store):
 
 
 # ---------------------------------------------------------------- storage
-def test_storage_holds_fingerprints_and_status_not_content(make_store):
+def test_storage_holds_fingerprints_and_status_not_content(make_store, service):
     store = make_store()
     service(todo_list([DUE], store), item=DUE.identity(), status="completed")
     dumped = json.dumps(store.data)
@@ -160,10 +192,11 @@ def test_storage_holds_fingerprints_and_status_not_content(make_store):
     assert store.data["overrides"]["s1"][DUE.identity()]["status"] == "completed"
 
 
-def test_stale_ticks_are_pruned_present_ones_refreshed(make_store, today):
+def test_stale_ticks_are_pruned_present_ones_refreshed(make_store, service, today):
     store = make_store()
-    service(todo_list([DUE, LATER], store), item=DUE.identity(), status="completed")
-    service(todo_list([DUE, LATER], store), item=LATER.identity(), status="completed")
+    entity = todo_list([DUE, LATER], store)
+    service(entity, item=DUE.identity(), status="completed")
+    service(entity, item=LATER.identity(), status="completed")
     today("2027-01-15")  # > RETENTION_DAYS later; only LATER still listed
     todo_list([LATER], store)
     kept = store.data["overrides"]["s1"]
@@ -181,6 +214,16 @@ def test_malformed_state_is_ignored(make_store, data):
     assert items[DUE.identity()].status == TodoItemStatus.NEEDS_ACTION
 
 
+def test_malformed_status_does_not_discard_other_ticks(make_store):
+    store = make_store(data={"overrides": {"s1": {
+        DUE.identity(): {"status": [], "seen": TODAY},
+        LATER.identity(): {"status": "completed", "seen": TODAY},
+    }}})
+    items = by_uid(todo_list([DUE, LATER], store))
+    assert items[DUE.identity()].status == TodoItemStatus.NEEDS_ACTION
+    assert items[LATER.identity()].status == TodoItemStatus.COMPLETED
+
+
 def test_unreadable_state_starts_fresh_and_logs_type_only(make_store, caplog):
     entity = todo_list([PAST], make_store(error=HomeAssistantError("private-detail")))
     assert "HomeAssistantError" in caplog.text and "private-detail" not in caplog.text
@@ -188,11 +231,11 @@ def test_unreadable_state_starts_fresh_and_logs_type_only(make_store, caplog):
 
 
 # ---------------------------------------------------------------- entity / setup
-def test_entity_joins_the_students_device(make_store):
+def test_entity_joins_the_students_device(make_store, device_info_fields):
     entity = todo_list([DUE], make_store(), key="A")
     assert entity._attr_unique_id == "entry-a_student_A_todo"
-    assert entity._attr_device_info["identifiers"] == {("smartschool", "entry-a_student_A")}
-    assert entity._attr_device_info["name"] == "SmartSchool - Dana"
+    assert device_info_fields(entity)["identifiers"] == {("smartschool", "entry-a_student_A")}
+    assert device_info_fields(entity)["name"] == "SmartSchool - Dana"
 
 
 def test_unavailable_when_student_drops(make_store):

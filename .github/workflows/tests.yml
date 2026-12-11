@@ -27,6 +27,8 @@ jobs:
           # Floor: the minimum version declared in hacs.json.
           - ha: "2026.9.0"
             python: "3.14"
+          - ha: "2026.12.2"
+            python: "3.14"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
