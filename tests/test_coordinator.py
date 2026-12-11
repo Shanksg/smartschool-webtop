@@ -1,9 +1,8 @@
 """Tests for the integration's DataUpdateCoordinator.
 
-Requires Home Assistant to be importable (pytest-homeassistant-custom-component
-in CI). The coordinator's fetch/mint/retry/error-mapping is synchronous
-(_fetch, run in the executor at runtime), so it is exercised directly with a
-fake client — no running HA instance needed. Skipped cleanly if HA is absent.
+Requires Home Assistant to be importable. The coordinator's synchronous _fetch
+runs in the executor at runtime and is exercised directly with a fake client.
+These tests skip if Home Assistant is absent.
 """
 
 import os

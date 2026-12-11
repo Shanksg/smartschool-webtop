@@ -95,3 +95,13 @@ class FakeStore:
 def make_store():
     """Factory: make_store(data=None, error=None) -> FakeStore."""
     return FakeStore
+
+
+@pytest.fixture
+def device_info_fields():
+    """Read device info on both sides of its Home Assistant 2026.11 change."""
+    def fields(entity):
+        info = entity.device_info
+        return info if isinstance(info, dict) else info.as_dict()
+
+    return fields

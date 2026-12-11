@@ -141,23 +141,23 @@ def test_full_window_default_true_when_unspecified():
     assert _hw(coord, stu, "count_week").native_value == 1
 
 
-def test_homework_device_and_unique_id_scoped_by_entry():
+def test_homework_device_and_unique_id_scoped_by_entry(device_info_fields):
     coord, stu = _data()
     e = _hw(coord, stu, "count")
     assert e._attr_unique_id == f"{ENTRY_ID}_student_s1_count"
-    assert e._attr_device_info["name"] == "SmartSchool - דני"
-    assert e._attr_device_info["identifiers"] == {
+    assert device_info_fields(e)["name"] == "SmartSchool - דני"
+    assert device_info_fields(e)["identifiers"] == {
         ("smartschool", f"{ENTRY_ID}_student_s1")
     }
 
 
-def test_homework_ids_differ_across_entries_same_student():
+def test_homework_ids_differ_across_entries_same_student(device_info_fields):
     coord, stu = _data()
     desc = next(d for d in sensor_mod.HOMEWORK_SENSORS if d.key == "count")
     a = sensor_mod.HomeworkSensor(coord, "acctA", stu, desc)
     b = sensor_mod.HomeworkSensor(coord, "acctB", stu, desc)
     assert a._attr_unique_id != b._attr_unique_id
-    assert a._attr_device_info["identifiers"] != b._attr_device_info["identifiers"]
+    assert device_info_fields(a)["identifiers"] != device_info_fields(b)["identifiers"]
 
 
 def test_homework_unavailable_when_student_dropped():
@@ -198,21 +198,21 @@ def test_message_empty():
     assert _msg(coord, "details").extra_state_attributes["text"] == "No messages"
 
 
-def test_message_device_and_unique_id_scoped_by_entry():
+def test_message_device_and_unique_id_scoped_by_entry(device_info_fields):
     coord, _ = _data()
     e = _msg(coord, "unread")
     assert e._attr_unique_id == f"{ENTRY_ID}_inbox_unread"
-    assert e._attr_device_info["identifiers"] == {("smartschool", f"{ENTRY_ID}_inbox")}
-    assert e._attr_device_info["name"] == "SmartSchool - Messages"
+    assert device_info_fields(e)["identifiers"] == {("smartschool", f"{ENTRY_ID}_inbox")}
+    assert device_info_fields(e)["name"] == "SmartSchool - Messages"
 
 
-def test_inbox_ids_differ_across_entries():
+def test_inbox_ids_differ_across_entries(device_info_fields):
     coord, _ = _data()
     desc = next(d for d in sensor_mod.MESSAGE_SENSORS if d.key == "unread")
     a = sensor_mod.MessageSensor(coord, "acctA", desc)
     b = sensor_mod.MessageSensor(coord, "acctB", desc)
     assert a._attr_unique_id != b._attr_unique_id
-    assert a._attr_device_info["identifiers"] != b._attr_device_info["identifiers"]
+    assert device_info_fields(a)["identifiers"] != device_info_fields(b)["identifiers"]
 
 
 def test_latest_subject_clipped_to_ha_limit():

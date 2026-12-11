@@ -4,8 +4,8 @@ Monitors SmartSchool (Webtop) for new **homework** and new **school messages**,
 pushing both to Home Assistant over MQTT plus any Apprise channel (Telegram,
 Discord, email, webhooks).
 
-It also ships as a native Home Assistant integration, installable via HACS —
-see [Home Assistant integration](#home-assistant-integration--native-entities-no-mqtt).
+It also ships as a [native Home Assistant integration](#home-assistant-integration--native-entities-no-mqtt),
+installable through the Marketplace or HACS on older Home Assistant versions.
 
 ## How authentication works — read this first
 
@@ -166,6 +166,9 @@ python3 run.py                 # local process
 docker compose up -d --build   # container
 ```
 
+When updating an existing standalone install, reinstall `requirements.txt` and
+restart the process, or rebuild and restart the container with the command above.
+
 ## Configuration
 
 All runtime settings are environment variables (see `.env.example`):
@@ -263,17 +266,23 @@ token via `bioLogin`. No MQTT broker required.
 
 Requires **Home Assistant 2026.9.0 or newer**.
 
-**Install via HACS (recommended).** With [HACS](https://hacs.xyz) installed:
+**Install via Marketplace (Home Assistant 2026.11 or later).**
 
-1. HACS → ⋮ (top right) → **Custom repositories** → add
-   `https://github.com/Shanksg/smartschool-webtop` with type **Integration**.
-2. Open **SmartSchool (Webtop)** in HACS → **Download**, and pick the latest
-   release.
-3. Restart Home Assistant.
+1. Open **Settings → Marketplace → Add from link**.
+2. Enter `https://github.com/Shanksg/smartschool-webtop`. Connect GitHub if
+   prompted and choose **Integration** if asked for a type.
+3. Open **SmartSchool (Webtop)**, install the latest release, and restart
+   Home Assistant.
 
-HACS then offers updates as new releases are published. If you installed by
-hand before, HACS replaces that copy in place; an existing SmartSchool entry
-and its entities carry over unchanged.
+Home Assistant moves existing HACS installs and custom repositories to the
+Marketplace automatically during the upgrade to 2026.11.
+[Marketplace documentation](https://www.home-assistant.io/integrations/marketplace/#coming-from-hacs)
+
+**Install via HACS (Home Assistant 2026.9 or 2026.10).** In [HACS](https://hacs.xyz),
+open **⋮ → Custom repositories** and add
+`https://github.com/Shanksg/smartschool-webtop` as an **Integration**.
+Open **SmartSchool (Webtop)**, choose **Download**, pick the latest release,
+and restart Home Assistant.
 
 **Or install manually.** Copy the folder into your Home Assistant config
 directory, then restart Home Assistant:
@@ -416,7 +425,7 @@ smartschool/               standalone daemon (Docker / python3 run.py)
   notifiers.py   Apprise + Home Assistant MQTT
   monitor.py     scheduler daemon
   config.py      paths + settings
-custom_components/smartschool/   Home Assistant integration (installable via HACS)
+custom_components/smartschool/   native Home Assistant integration
   api/           the core above, vendored (stdlib logging, no loguru)
   coordinator.py DataUpdateCoordinator (self-renewing auth, executor-wrapped)
   sensor.py      native HA entities: per-student homework + inbox device
@@ -425,15 +434,15 @@ custom_components/smartschool/   Home Assistant integration (installable via HAC
   todo.py        per-student homework to-do lists (tick-off only)
   config_flow.py UI setup, reauthentication and options for the bioLogin credential
   diagnostics.py redacted diagnostics download (no credentials, ids or content)
-hacs.json        HACS metadata (minimum Home Assistant version)
-tests/           402 offline tests, no network
+hacs.json        Marketplace and HACS metadata (minimum Home Assistant version)
+tests/           offline tests with stubbed Webtop requests
 token_test.py    live token/API diagnostics
 bio_test.py      verifies the loginByBio renewal setup (see EXTRACT_BIO.md)
 ```
 
 Two ways to run it: the **standalone daemon** (Docker / `python3 run.py`,
 pushing to MQTT + Apprise), or the **Home Assistant integration** under
-`custom_components/` (native entities, UI setup, installable via HACS).
+`custom_components/` (native entities and UI setup).
 
 The endpoint map was derived from the SmartSchool web client, reimplemented
 synchronously and extended with token renewal and session keep-alive. Password
@@ -441,27 +450,26 @@ login is deliberately not used, for the captcha reason above.
 
 ## Testing
 
+Run the standalone suite in a Python 3.12 environment.
+
 ```bash
 pip install -r requirements-dev.txt
 python3 -m pytest tests/ -q
 ```
 
-Offline and hermetic — all HTTP is stubbed.
-
 The integration tests need Home Assistant 2026.9.0 or newer, which requires
-Python 3.14. Without Home Assistant they are skipped; with an older one they
-are skipped too, and pytest prints a warning in its header. The standalone
-daemon's tests always run. To run everything:
+Python 3.14. They skip if Home Assistant is missing or older than the minimum.
+Run the full suite in a separate environment to use Home Assistant's
+dependencies. The tests stub Webtop requests.
 
 ```bash
 python3.14 -m venv venv && . venv/bin/activate
-pip install "homeassistant>=2026.9.0" pytest loguru schedule pyyaml apprise paho-mqtt
+pip install "homeassistant==2026.12.2" pytest loguru schedule pyyaml apprise paho-mqtt
 python -m pytest tests/ -q
 ```
 
-CI runs the suite on pinned Home Assistant versions (the minimum supported one
-by default; add a row in `.github/workflows/tests.yml` to test a newer release),
-plus HACS and hassfest validation.
+CI runs the full suite on Home Assistant 2026.9.0 and 2026.12.2, along with
+HACS and hassfest validation.
 
 ## License
 
