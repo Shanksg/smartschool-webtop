@@ -22,6 +22,7 @@ import logging
 
 _LOGGER = logging.getLogger(__name__)
 
+from .exceptions import RequestFailed
 from .models import HomeworkItem
 
 # Teachers routinely type "there is none" into the homework field rather than
@@ -62,42 +63,63 @@ def _clean(value: Any) -> str:
     return (value or "").strip() if isinstance(value, str) else ""
 
 
-def from_pupilcard(data: Any) -> List[HomeworkItem]:
+def from_pupilcard(data: Any, *, require_recognized: bool = False) -> List[HomeworkItem]:
     """Extract from PupilCard/GetPupilLessonsAndHomework.
 
     Shape: [ {date, hoursData: [ {scheduale: [ {homeWork, subject_name, ...} ]} ]} ]
     ('scheduale' is the server's spelling.)
     """
     items: List[HomeworkItem] = []
-    if not isinstance(data, list):
-        return items
+    recognized = data == []
+    days = data if isinstance(data, list) else []
 
-    for day in data:
+    for day in days:
         if not isinstance(day, dict):
             continue
         date = _clean(day.get("date"))
-        for hour in day.get("hoursData") or []:
+        hours = day.get("hoursData")
+        if not isinstance(hours, list):
+            continue
+        recognized = recognized or not hours
+        for hour in hours:
             if not isinstance(hour, dict):
                 continue
-            for entry in hour.get("scheduale") or []:
+            schedule = hour.get("scheduale")
+            if not isinstance(schedule, list):
+                continue
+            recognized = recognized or not schedule
+            for entry in schedule:
                 if not isinstance(entry, dict):
                     continue
-                text = _clean(entry.get("homeWork"))
+                homework = entry.get("homeWork")
+                if homework is not None and not isinstance(homework, str):
+                    continue
+                subject = _clean(entry.get("subject_name"))
+                teacher = _clean(entry.get("teacher"))
+                description = _clean(entry.get("descClass"))
+                recognized = (
+                    recognized or "homeWork" in entry or bool(subject or teacher or description)
+                )
+                text = _clean(homework)
                 if is_no_homework(text):
                     continue
                 items.append(
                     HomeworkItem(
                         date=date,
-                        subject=_clean(entry.get("subject_name")) or "Unknown",
-                        teacher=_clean(entry.get("teacher")) or "Unknown",
+                        subject=subject or "Unknown",
+                        teacher=teacher or "Unknown",
                         homework=text,
-                        description=_clean(entry.get("descClass")),
+                        description=description,
                     )
                 )
+    if require_recognized and not recognized:
+        raise RequestFailed("GetPupilLessonsAndHomework returned unexpected homework data")
     return items
 
 
-def from_dashboard(data: Any, *, default_date: str = "") -> List[HomeworkItem]:
+def from_dashboard(
+    data: Any, *, default_date: str = "", require_recognized: bool = False
+) -> List[HomeworkItem]:
     """Extract from dashboard/GetHomeWork.
 
     Verified against the live API: data.dataTable[] holds one row per lesson
@@ -109,6 +131,7 @@ def from_dashboard(data: Any, *, default_date: str = "") -> List[HomeworkItem]:
     """
     items: List[HomeworkItem] = []
     default_date = default_date or datetime.now().strftime("%Y-%m-%d")
+    recognized = data == []
 
     # Live GetHomeWork rows look like:
     #   {"lesson": "מדעי המחשב", "teacher": "...", "homeworkData": "",
@@ -141,7 +164,26 @@ def from_dashboard(data: Any, *, default_date: str = "") -> List[HomeworkItem]:
         synthetic default (today) and must be flagged as such so identity()
         does not fold it in.
         """
+        nonlocal recognized
         if isinstance(node, dict):
+            if require_recognized and not recognized:
+                table = node.get("dataTable")
+                recognized = (
+                    isinstance(table, list)
+                    and (
+                        not table or any(
+                            isinstance(row, dict)
+                            and pick(row, subj_keys + teacher_keys + ("lessonSubject", "hourNum"))
+                            and all(
+                                row.get(key) is None or isinstance(row[key], str) for key in hw_keys
+                            )
+                            for row in table
+                        )
+                    )
+                ) or any(
+                    key in node and (node[key] is None or isinstance(node[key], str))
+                    for key in hw_keys
+                )
             own_date = pick(node, date_keys)
             date = own_date or inherited_date
             here_found = date_found or bool(own_date)
@@ -167,6 +209,8 @@ def from_dashboard(data: Any, *, default_date: str = "") -> List[HomeworkItem]:
                 walk(entry, inherited_date, inherited_subject, date_found)
 
     walk(data, default_date)
+    if require_recognized and not recognized:
+        raise RequestFailed("GetHomeWork returned unexpected homework data")
     if items:
         _LOGGER.debug(f"dashboard/GetHomeWork yielded {len(items)} homework item(s)")
     return items
@@ -183,7 +227,7 @@ def extract(
     """
     data = body.get("data") if isinstance(body, dict) else None
     if source == "pupilcard":
-        return from_pupilcard(data)
+        return from_pupilcard(data, require_recognized=True)
     if source == "dashboard":
-        return from_dashboard(data, default_date=default_date)
+        return from_dashboard(data, default_date=default_date, require_recognized=True)
     raise ValueError(f"Unknown homework source: {source!r}")

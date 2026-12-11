@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from smartschool.client import WebtopClient
-from smartschool.exceptions import ApiError, TokenExpired
+from smartschool.exceptions import ApiError, RequestFailed, TokenExpired
 from smartschool.models import Message
 from smartschool.notifiers import Notifier
 from smartschool.state import SeenState
@@ -132,9 +132,16 @@ def test_get_messages_inbox_handles_empty(monkeypatch):
     assert client.get_messages_inbox() == []
 
 
-def test_get_messages_inbox_tolerates_non_list_data(monkeypatch):
-    client = make_client(monkeypatch, FakeResponse(200, {"status": True, "data": {"oops": 1}}))
-    assert client.get_messages_inbox() == []
+@pytest.mark.parametrize("payload", [
+    {}, {"data": None}, {"data": {}}, {"data": {"oops": 1}},
+    {"data": [None, "junk"]}, {"data": [{"unexpected": True}]}, {"data": [{"subject": 5}]},
+    {"data": [{"sendingDate": {"unexpected": True}}]}, {"data": [{"student_F_name": ["junk"]}]},
+    {"data": [{"typeID": {"unexpected": True}}]},
+])
+def test_get_messages_inbox_rejects_malformed_data(monkeypatch, payload):
+    client = make_client(monkeypatch, FakeResponse(200, {"status": True, **payload}))
+    with pytest.raises(RequestFailed, match="GetMessagesInbox"):
+        client.get_messages_inbox()
 
 
 def test_get_messages_inbox_skips_non_dict_entries(monkeypatch):
@@ -142,6 +149,38 @@ def test_get_messages_inbox_skips_non_dict_entries(monkeypatch):
         monkeypatch, FakeResponse(200, {"status": True, "data": [RAW_MESSAGES[0], "junk", None]})
     )
     assert len(client.get_messages_inbox()) == 1
+
+
+@pytest.mark.parametrize("message", [
+    {"filesWereAttached": 1}, {"typeID": 1}, {"SendingDate": "2026-09-03T09:00:00"},
+])
+def test_get_messages_inbox_accepts_anonymous_message_with_metadata(monkeypatch, message):
+    client = make_client(
+        monkeypatch, FakeResponse(200, {"status": True, "data": [{"subject": 5}, message]})
+    )
+    assert client.get_messages_inbox() == [Message.from_api(message)]
+
+
+@pytest.mark.parametrize(("row", "expected"), [
+    (
+        {"subject": "school", "sendingDate": {"junk": True}, "student_F_name": ["junk"]},
+        {"subject": "school"},
+    ),
+    (
+        {"filesWereAttached": 1, "fromTitle": {"junk": True}, "sendingDate": [1]},
+        {"filesWereAttached": 1},
+    ),
+    (
+        {"typeID": 1, "sendingDate": {"junk": True}, "SendingDate": 20260903},
+        {"typeID": 1, "SendingDate": 20260903},
+    ),
+])
+def test_get_messages_inbox_keeps_valid_content_with_malformed_metadata(monkeypatch, row, expected):
+    client = make_client(monkeypatch, FakeResponse(200, {"status": True, "data": [row]}))
+    [message] = client.get_messages_inbox()
+    clean_message = Message.from_api(expected)
+    assert message.as_dict() == clean_message.as_dict()
+    assert message.identity() == clean_message.identity()
 
 
 def test_get_messages_inbox_propagates_expiry(monkeypatch):
@@ -325,7 +364,8 @@ def _monitor(tmp_path, monkeypatch, messages, seed_quietly="1", enabled="1"):
 
     m = Monitor(Config(paths))
     assert m.connect()
-    monkeypatch.setattr(m.client, "get_messages_inbox", lambda **kw: messages)
+    if messages is not None:
+        monkeypatch.setattr(m.client, "get_messages_inbox", lambda **kw: messages)
 
     sent = []
     monkeypatch.setattr(m.notifier, "notify_new_messages", lambda msgs: sent.append(msgs))
@@ -360,6 +400,26 @@ def test_monitor_notifies_about_a_genuinely_new_message(tmp_path, monkeypatch):
     assert [x.subject for x in sent[0]] == ["אסיפת הורים"]
 
 
+def test_monitor_keeps_inbox_state_through_malformed_response(tmp_path, monkeypatch):
+    monitor, sent = _monitor(tmp_path, monkeypatch, None)
+    good = {"status": True, "data": RAW_MESSAGES}
+    bad = {"status": True, "data": {"unexpected": True}}
+    replies = iter([good, bad, good])
+    monkeypatch.setattr(
+        monitor.client._session, "post", lambda *a, **kw: FakeResponse(200, next(replies))
+    )
+    published = []
+    monkeypatch.setattr(monitor.notifier, "publish_messages_state", published.append)
+
+    monitor.check_messages()
+    monitor.check_messages()
+    monitor.check_messages()
+
+    messages = [Message.from_api(row) for row in RAW_MESSAGES]
+    assert published == [messages, messages]
+    assert sent == []
+
+
 def test_monitor_notifies_on_first_run_when_seeding_disabled(tmp_path, monkeypatch):
     msgs = [Message.from_api(r) for r in RAW_MESSAGES]
     m, sent = _monitor(tmp_path, monkeypatch, msgs, seed_quietly="0")
@@ -379,8 +439,6 @@ def test_monitor_skips_inbox_when_disabled(tmp_path, monkeypatch):
 
 def test_message_failure_does_not_break_homework(tmp_path, monkeypatch):
     """The inbox is a bonus; homework is the job."""
-    from smartschool.exceptions import RequestFailed
-
     m, sent = _monitor(tmp_path, monkeypatch, [])
 
     def boom(**kw):
