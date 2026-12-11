@@ -9,6 +9,7 @@ content - and are kept across polls and restarts.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
 import logging
 from typing import Any
@@ -55,6 +56,27 @@ def _due(item: HomeworkItem) -> date | None:
         return date.fromisoformat(item.date[:10])
     except ValueError:
         return None
+
+
+def _dated_occurrence(item: HomeworkItem) -> HomeworkItem | None:
+    """Use the dashboard's today stamp only to match a same-day override."""
+    subject = (item.subject or "").strip()
+    text = (item.homework or "").strip()
+    # An unknown subject or an unescaped fingerprint separator can hide a mismatch.
+    if subject in ("", "Unknown") or not text or "|" in subject or "|" in text:
+        return None
+    dated = replace(item, date_is_synthetic=False) if item.date_is_synthetic else item
+    return dated if _due(dated) is not None else None
+
+
+def _legacy_override(
+    items: dict[str, dict[str, str]], occurrence: HomeworkItem
+) -> dict[str, str] | None:
+    entry = items.get(replace(occurrence, date_is_synthetic=True).identity())
+    # The old key cannot distinguish repeats. Honor it only on its recorded day.
+    if entry is not None and entry["seen"] == occurrence.date[:10]:
+        return entry
+    return None
 
 
 def _default_status(item: HomeworkItem, today: date) -> TodoItemStatus:
@@ -113,7 +135,11 @@ class TodoState:
                     }
 
     def status(self, student: str, item: HomeworkItem, today: date) -> TodoItemStatus:
-        entry = self._overrides.get(student, {}).get(item.identity())
+        items = self._overrides.get(student, {})
+        occurrence = _dated_occurrence(item) if item.date_is_synthetic else None
+        entry = items.get((occurrence or item).identity())
+        if entry is None and occurrence is not None:
+            entry = _legacy_override(items, occurrence)
         if entry is not None:
             return TodoItemStatus(entry["status"])
         return _default_status(item, today)
@@ -121,10 +147,18 @@ class TodoState:
     async def async_set(
         self, student: str, item: HomeworkItem, status: TodoItemStatus, today: date
     ) -> None:
-        identity = item.identity()
-        if status == _default_status(item, today):
-            # Back to what the date implies: no override needed.
-            items = self._overrides.get(student, {})
+        occurrence = _dated_occurrence(item)
+        identity = (occurrence or item).identity()
+        items = self._overrides.get(student, {})
+        legacy = _legacy_override(items, occurrence) if occurrence is not None else None
+        if legacy is not None and item.date_is_synthetic:
+            del items[item.identity()]
+            legacy = None
+        # Keep an explicit status if clearing it would expose a different source status.
+        if (
+            status == _default_status(item, today) == _default_status(occurrence or item, today)
+            and (legacy is None or legacy["status"] == status.value)
+        ):
             items.pop(identity, None)
             if not items:
                 self._overrides.pop(student, None)
@@ -142,7 +176,7 @@ class TodoState:
             return False
         changed = False
         stamp = today.isoformat()
-        present = {item.identity() for item in items}
+        present = {(_dated_occurrence(item) or item).identity() for item in items}
         seen = self._overrides.get(student, {})
         for identity in present & set(seen):
             if seen[identity]["seen"] != stamp:

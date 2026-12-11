@@ -196,7 +196,7 @@ class SmartSchoolCoordinator(DataUpdateCoordinator[SmartSchoolData]):
         return self._client
 
     def async_shutdown_client(self) -> None:
-        """Close the owned client's session. Called on entry unload."""
+        """Close and clear the owned client."""
         if self._client is not None:
             self._client.close()
             self._client = None
@@ -210,10 +210,11 @@ class SmartSchoolCoordinator(DataUpdateCoordinator[SmartSchoolData]):
             return self._collect()
         except TokenExpired:
             _LOGGER.debug("Token rejected mid-cycle; minting a fresh one and retrying")
-            self._client = None
+            self.async_shutdown_client()
             try:
                 return self._collect()
             except TokenExpired as err:
+                self.async_shutdown_client()
                 # A freshly minted token was immediately rejected -> the
                 # credential/session is no longer valid; go to reauth rather
                 # than let a second TokenExpired escape to the coordinator.
@@ -289,15 +290,15 @@ class SmartSchoolCoordinator(DataUpdateCoordinator[SmartSchoolData]):
                     if not params:
                         continue
                     body = client.get_homework_pupilcard(params)
+                # Stamp dateless rows with "today" in HA's timezone, matching
+                # how the sensors compute "today".
+                today = dt_util.now().strftime("%Y-%m-%d")
+                items = extract(body, source=source, default_date=today)
             except TokenExpired:
                 raise
             except (ApiError, RequestFailed) as err:
                 last_error = err
                 continue
-            # Stamp dateless dashboard rows with "today" in HA's timezone, so
-            # the synthetic date matches how the sensors compute "today".
-            today = dt_util.now().strftime("%Y-%m-%d")
-            items = extract(body, source=source, default_date=today)
             return items, source == "pupilcard"
 
         if last_error:

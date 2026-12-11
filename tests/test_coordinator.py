@@ -7,6 +7,7 @@ These tests skip if Home Assistant is absent.
 
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -89,6 +90,21 @@ def make_coord(creds=None):
     return c
 
 
+def make_http_coord(monkeypatch, replies):
+    c = make_coord()
+    c.data = None
+    c._client = coord_mod.WebtopClient("tok")
+    monkeypatch.setattr(c._client, "check_token", lambda: True)
+    monkeypatch.setattr(c._client, "get_students", lambda: [STUDENT])
+
+    def post(url, **kwargs):
+        body = replies[url.rsplit("/", 1)[-1]]
+        return SimpleNamespace(status_code=200, json=lambda: body)
+
+    monkeypatch.setattr(c._client._session, "post", post)
+    return c
+
+
 # ---------------------------------------------------------------- success
 def test_fetch_success():
     c = make_coord()
@@ -105,6 +121,65 @@ def test_fetch_source_fallback_to_dashboard():
     c._client = FakeClient(raise_on={"pupilcard": ApiError("view is blocked")})
     data = c._fetch()
     assert data.homework["stu-1"] == []  # dashboard body had no homework
+
+
+@pytest.mark.parametrize("pupilcard", [
+    {"unexpected": True},
+    [{"hoursData": [None]}],
+    [{"hoursData": [{"scheduale": "junk"}]}],
+    [{"hoursData": [{"scheduale": [None]}]}],
+    [{"hoursData": [{"scheduale": [{"homeWork": 123}]}]}],
+    [{"hoursData": [{"scheduale": [{"unexpected": True}]}]}],
+])
+def test_malformed_pupilcard_uses_dashboard_fallback(monkeypatch, pupilcard):
+    c = make_http_coord(monkeypatch, {
+        "GetPupilLessonsAndHomework": {"status": True, "data": pupilcard},
+        "GetHomeWork": {
+            "status": True,
+            "data": {"dataTable": [None, {"homeworkData": 123}, {"homeworkData": "p12"}]},
+        },
+        "GetMessagesInbox": {"status": True, "data": []},
+    })
+    data = c._fetch()
+    assert [item.homework for item in data.homework["stu-1"]] == ["p12"]
+    assert data.full_window["stu-1"] is False
+
+
+@pytest.mark.parametrize("dashboard", [
+    {"unexpected": True}, {"dataTable": [None]}, {"dataTable": [{"homeworkData": 123}]},
+    {"dataTable": [{"unexpected": True}]},
+])
+def test_malformed_homework_from_both_sources_is_update_failed(monkeypatch, dashboard):
+    malformed = {"status": True, "data": {"unexpected": True}}
+    c = make_http_coord(monkeypatch, {
+        "GetPupilLessonsAndHomework": malformed,
+        "GetHomeWork": {"status": True, "data": dashboard},
+        "GetMessagesInbox": {"status": True, "data": []},
+    })
+    with pytest.raises(UpdateFailed, match="all homework sources failed"):
+        c._fetch()
+
+
+@pytest.mark.parametrize("pupilcard", [
+    [],
+    [{"hoursData": []}],
+    [{"hoursData": [{"scheduale": []}]}],
+    [
+        {"hoursData": 3},
+        {"hoursData": [None, {"scheduale": 4}, {"scheduale": [
+            None, {"homeWork": 123}, {"homeWork": ""}, {"homeWork": None}, {"subject_name": "Math"}
+        ]}]},
+    ],
+])
+def test_empty_pupilcard_and_inbox_are_fresh(monkeypatch, pupilcard):
+    c = make_http_coord(monkeypatch, {
+        "GetPupilLessonsAndHomework": {"status": True, "data": pupilcard},
+        "GetMessagesInbox": {"status": True, "data": []},
+    })
+    c.data = coord_mod.SmartSchoolData(students=[STUDENT], homework={}, messages=[object()])
+    data = c._fetch()
+    assert data.homework["stu-1"] == [] and data.full_window["stu-1"] is True
+    assert data.messages == [] and data.messages_fresh is True
 
 
 # ---------------------------------------------------------------- transient
@@ -135,25 +210,28 @@ def test_all_homework_sources_fail_is_update_failed():
 # ---------------------------------------------------------------- token expiry / retry
 def test_token_expired_midcycle_then_retry_succeeds(monkeypatch):
     c = make_coord()
-    c._client = FakeClient(raise_on={"get_students": TokenExpired("401")})
+    expired = FakeClient(raise_on={"get_students": TokenExpired("401")})
+    c._client = expired
     # the retry mints a fresh (working) client
     fresh = FakeClient()
     monkeypatch.setattr(c, "_mint_client", lambda: fresh)
     data = c._fetch()
     assert [s.student_id for s in data.students] == ["stu-1"]
-    assert c._client is fresh
+    assert expired.closed is True
+    assert c._client is fresh and fresh.closed is False
 
 
 def test_exhausted_retry_becomes_auth_failed(monkeypatch):
     # both the initial client and the freshly minted one reject the token
     c = make_coord()
-    c._client = FakeClient(raise_on={"get_students": TokenExpired("401")})
-    monkeypatch.setattr(
-        c, "_mint_client",
-        lambda: FakeClient(raise_on={"get_students": TokenExpired("401 again")}),
-    )
+    expired = FakeClient(raise_on={"get_students": TokenExpired("401")})
+    replacement = FakeClient(raise_on={"get_students": TokenExpired("401 again")})
+    c._client = expired
+    monkeypatch.setattr(c, "_mint_client", lambda: replacement)
     with pytest.raises(ConfigEntryAuthFailed):
         c._fetch()
+    assert expired.closed is True and replacement.closed is True
+    assert c._client is None
 
 
 # ---------------------------------------------------------------- minting / auth mapping
@@ -315,6 +393,18 @@ def test_inbox_failure_keeps_homework_and_previous_messages():
     # previous messages retained, not wiped
     assert data.messages == [prev_msg]
     assert data.messages_fresh is False
+
+
+def test_malformed_inbox_keeps_homework_and_previous_messages(monkeypatch):
+    c = make_http_coord(monkeypatch, {
+        "GetPupilLessonsAndHomework": PUPILCARD_BODY,
+        "GetMessagesInbox": {"status": True, "data": {"unexpected": True}},
+    })
+    previous = [object()]
+    c.data = coord_mod.SmartSchoolData(students=[STUDENT], homework={}, messages=previous)
+    data = c._fetch()
+    assert len(data.homework["stu-1"]) == 1
+    assert data.messages == previous and data.messages_fresh is False
 
 
 def test_inbox_failure_with_no_previous_snapshot_yields_empty():

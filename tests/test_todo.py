@@ -1,6 +1,7 @@
 """Homework to-do lists: items, default status, ticking off, persistence."""
 
 import asyncio
+from dataclasses import replace
 from datetime import date, datetime
 import json
 from types import SimpleNamespace
@@ -26,6 +27,8 @@ PAST = HomeworkItem("Math", "Exercise 1", "2026-09-10", teacher="Ms. T")
 DUE = HomeworkItem("English", "Unit 2", TODAY, teacher="Mr. Y")
 LATER = HomeworkItem("History", "Chapter 4", "2026-09-25")
 FALLBACK = HomeworkItem("Science", "Summary", TODAY, date_is_synthetic=True)
+DATED_WORKSHEET = HomeworkItem("Math", "Worksheet", f"{TODAY}T00:00:00", teacher="Ms. T")
+FALLBACK_WORKSHEET = HomeworkItem("Math", "Worksheet", TODAY, date_is_synthetic=True)
 
 
 @pytest.fixture(autouse=True)
@@ -60,6 +63,11 @@ def todo_list(homework, store, key="s1"):
 
 def by_uid(entity):
     return {item.uid: item for item in entity.todo_items}
+
+
+def refresh_homework(entity, *homework):
+    entity.coordinator.data.homework["s1"] = list(homework)
+    entity._handle_coordinator_update()
 
 
 @pytest.fixture
@@ -149,6 +157,114 @@ def test_back_to_the_default_removes_the_override(make_store, service):
     service(entity, item=DUE.identity(), status="completed")
     service(entity, item=DUE.identity(), status="needs_action")
     assert store.data["overrides"] == {}
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    (DATED_WORKSHEET, FALLBACK_WORKSHEET),
+    (FALLBACK_WORKSHEET, DATED_WORKSHEET),
+])
+def test_tick_and_untick_carry_between_sources(make_store, service, first, second):
+    store = make_store()
+    entity = todo_list([first], store)
+    service(entity, item=first.identity(), status="completed")
+
+    refresh_homework(entity, second)
+    assert by_uid(entity)[second.identity()].status == TodoItemStatus.COMPLETED
+    assert by_uid(todo_list([second], store))[second.identity()].status == TodoItemStatus.COMPLETED
+
+    service(entity, item=second.identity(), status="needs_action")
+    refresh_homework(entity, first)
+    assert by_uid(entity)[first.identity()].status == TodoItemStatus.NEEDS_ACTION
+    assert store.data["overrides"] == {}
+
+
+def test_same_worksheet_on_another_day_does_not_inherit_the_tick(make_store, service, today):
+    entity = todo_list([FALLBACK_WORKSHEET], make_store())
+    service(entity, item=FALLBACK_WORKSHEET.identity(), status="completed")
+
+    next_day = "2026-09-21"
+    today(next_day)
+    next_fallback = replace(FALLBACK_WORKSHEET, date=next_day)
+    refresh_homework(entity, next_fallback)
+    assert by_uid(entity)[next_fallback.identity()].status == TodoItemStatus.NEEDS_ACTION
+
+    next_dated = replace(DATED_WORKSHEET, date=next_day)
+    refresh_homework(entity, DATED_WORKSHEET, next_dated)
+    assert by_uid(entity)[next_dated.identity()].status == TodoItemStatus.NEEDS_ACTION
+
+
+def test_untick_a_cached_fallback_survives_the_date_passing(make_store, service, today):
+    entity = todo_list([FALLBACK_WORKSHEET], make_store())
+    service(entity, item=FALLBACK_WORKSHEET.identity(), status="completed")
+
+    today("2026-09-21")
+    service(entity, item=FALLBACK_WORKSHEET.identity(), status="needs_action")
+    refresh_homework(entity, DATED_WORKSHEET)
+    assert by_uid(entity)[DATED_WORKSHEET.identity()].status == TodoItemStatus.NEEDS_ACTION
+
+
+@pytest.mark.parametrize(("dated", "fallback"), [
+    (DATED_WORKSHEET, replace(FALLBACK_WORKSHEET, date="")),
+    (DATED_WORKSHEET, replace(FALLBACK_WORKSHEET, date="2026-09-21")),
+    (DATED_WORKSHEET, replace(FALLBACK_WORKSHEET, subject="Science")),
+    (DATED_WORKSHEET, replace(FALLBACK_WORKSHEET, homework="Another worksheet")),
+    (
+        replace(DATED_WORKSHEET, subject="Unknown"),
+        replace(FALLBACK_WORKSHEET, subject="Unknown"),
+    ),
+    (
+        replace(DATED_WORKSHEET, subject="Math|Unit"),
+        replace(FALLBACK_WORKSHEET, homework="Unit|Worksheet"),
+    ),
+])
+def test_dated_tick_needs_unambiguous_date_subject_and_text(make_store, service, dated, fallback):
+    entity = todo_list([dated], make_store())
+    service(entity, item=dated.identity(), status="completed")
+
+    refresh_homework(entity, fallback)
+    assert by_uid(entity)[fallback.identity()].status == TodoItemStatus.NEEDS_ACTION
+
+
+def test_legacy_fallback_tick_is_kept_for_fallback_only(make_store, service):
+    uid = FALLBACK_WORKSHEET.identity()
+    store = make_store(data={"overrides": {"s1": {uid: {"status": "completed", "seen": TODAY}}}})
+    entity = todo_list([FALLBACK_WORKSHEET], store)
+    assert by_uid(entity)[uid].status == TodoItemStatus.COMPLETED
+
+    refresh_homework(entity, DATED_WORKSHEET)
+    assert by_uid(entity)[DATED_WORKSHEET.identity()].status == TodoItemStatus.NEEDS_ACTION
+
+    refresh_homework(entity, FALLBACK_WORKSHEET)
+    service(entity, item=uid, status="needs_action")
+    assert by_uid(entity)[uid].status == TodoItemStatus.NEEDS_ACTION
+    assert store.data["overrides"] == {}
+
+
+def test_legacy_fallback_tick_stays_on_its_recorded_day(make_store, service, today):
+    uid = FALLBACK_WORKSHEET.identity()
+    completed = {"status": "completed", "seen": TODAY}
+    store = make_store(data={"overrides": {"s1": {uid: completed}}})
+    entity = todo_list([FALLBACK_WORKSHEET], store)
+    assert by_uid(entity)[uid].status == TodoItemStatus.COMPLETED
+
+    today("2026-09-21")
+    refresh_homework(entity, replace(FALLBACK_WORKSHEET, date="2026-09-21"))
+    assert by_uid(entity)[uid].status == TodoItemStatus.NEEDS_ACTION
+
+    service(entity, item=uid, status="completed")
+    assert store.data["overrides"]["s1"][uid] == completed
+
+
+def test_dated_untick_shadows_a_conflicting_legacy_tick_for_the_same_day(make_store, service):
+    dated_uid, fallback_uid = DATED_WORKSHEET.identity(), FALLBACK_WORKSHEET.identity()
+    completed = {"status": "completed", "seen": TODAY}
+    store = make_store(data={"overrides": {"s1": {dated_uid: completed, fallback_uid: completed}}})
+    entity = todo_list([DATED_WORKSHEET], store)
+    service(entity, item=dated_uid, status="needs_action")
+
+    refresh_homework(entity, FALLBACK_WORKSHEET)
+    assert by_uid(entity)[fallback_uid].status == TodoItemStatus.NEEDS_ACTION
+    assert store.data["overrides"]["s1"][fallback_uid] == completed
 
 
 def test_rename_is_refused_and_nothing_saved(make_store, service):

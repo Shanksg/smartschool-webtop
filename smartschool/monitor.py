@@ -287,6 +287,7 @@ class Monitor:
                     if not params:
                         continue
                     body = self.client.get_homework_pupilcard(params)
+                items = extract(body, source=source)
             except TokenExpired:
                 raise
             except ApiError as e:
@@ -301,7 +302,6 @@ class Monitor:
                 last_error = e
                 continue
 
-            items = extract(body, source=source)
             logger.info(f"{source} endpoint returned {len(items)} homework item(s)")
             if items:
                 return items

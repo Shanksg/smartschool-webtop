@@ -74,6 +74,26 @@ def test_fetch_homework_raises_when_all_sources_fail(tmp_path, monkeypatch):
         m.fetch_homework(student)
 
 
+@pytest.mark.parametrize(("dashboard", "expected"), [
+    ({"dataTable": [{"homeworkData": "p12"}]}, ["p12"]),
+    ({"dataTable": [{"lesson": "Math"}]}, []),
+    ({"days": [{"lessons": [{"Homework": ""}]}]}, []),
+    ({"dataTable": []}, []),
+    ([], []),
+])
+def test_malformed_pupilcard_falls_back_to_dashboard(tmp_path, monkeypatch, dashboard, expected):
+    m = _monitor(tmp_path, monkeypatch)
+    student = Student(student_id="x", name="kid", class_code=3, class_number=1)
+    replies = iter([{"unexpected": True}, dashboard])
+    monkeypatch.setattr(
+        m.client._session, "post",
+        lambda *a, **kw: FakeResponse(200, {"status": True, "data": next(replies)}),
+    )
+    items = m.fetch_homework(student)
+    assert [item.homework for item in items] == expected
+    assert list(replies) == []
+
+
 def test_check_once_skips_state_on_fetch_failure(tmp_path, monkeypatch):
     """An outage must not wipe seen state and re-notify on recovery."""
     m = _monitor(tmp_path, monkeypatch)

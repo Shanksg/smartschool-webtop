@@ -197,10 +197,10 @@ class Message:
 
     @classmethod
     def from_api(cls, data: Dict[str, Any]) -> "Message":
-        def pick(*names):
+        def pick(*names, value_types=(str,)):
             for n in names:
                 v = data.get(n)
-                if v not in (None, ""):
+                if isinstance(v, value_types) and v != "":
                     return v
             return None
 
@@ -215,16 +215,16 @@ class Message:
                 return v
             try:
                 return bool(int(v))
-            except (TypeError, ValueError):
+            except (OverflowError, TypeError, ValueError):
                 return False
 
         return cls(
             subject=(pick("subject", "Subject") or "").strip(),
             sender=sender,
-            sent_at=str(pick("sendingDate", "SendingDate") or ""),
+            sent_at=str(pick("sendingDate", "SendingDate", value_types=(str, int, float)) or ""),
             has_read=as_bool(data.get("hasRead")),
             has_files=as_bool(data.get("filesWereAttached")),
-            type_id=pick("typeID", "TypeID"),
+            type_id=pick("typeID", "TypeID", value_types=(int, str)),
             raw=data,
         )
 

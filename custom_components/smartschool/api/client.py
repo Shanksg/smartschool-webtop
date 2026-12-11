@@ -385,13 +385,23 @@ class WebtopClient:
                 "SearchQuery": search_query,
             },
         )
-        data = body.get("data") or []
+        data = body.get("data")
         if not isinstance(data, list):
-            _LOGGER.warning(
-                f"GetMessagesInbox returned {type(data).__name__}, expected a list"
-            )
-            return []
-        return [Message.from_api(m) for m in data if isinstance(m, dict)]
+            raise RequestFailed("GetMessagesInbox did not return a message list")
+
+        messages = []
+        for row in data:
+            if not isinstance(row, dict):
+                continue
+            message = Message.from_api(row)
+            if (
+                message.subject or message.sender.strip() or message.sent_at.strip()
+                or message.has_files or message.type_id is not None
+            ):
+                messages.append(message)
+        if data and not messages:
+            raise RequestFailed("GetMessagesInbox returned no recognizable messages")
+        return messages
 
     def get_discipline_events(self, student: Student) -> Dict[str, Any]:
         """POST dashboard/GetPupilDiciplineEvents (server's spelling)."""
